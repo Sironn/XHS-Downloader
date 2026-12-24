@@ -104,15 +104,23 @@ def get_ui_messages() -> dict[str, str]:
         "settings.image_download_help": _("关闭后，跳过下载图文和图集作品文件"),
         "settings.video_download": _("视频作品下载开关"),
         "settings.video_download_help": _("关闭后，跳过下载视频作品文件"),
-        "settings.video_cover_download": _("视频封面下载开关"),
-        "settings.video_cover_download_help": _(
-            "开启后，下载视频作品的封面图片，图片格式与图文作品下载格式一致"
+        "settings.album_download_mode": _("图集作品下载形式"),
+        "settings.album_download_mode_help": _("以图片或视频形式下载图集作品文件"),
+        "settings.album_download_mode_images": _("图片"),
+        "settings.album_download_mode_video": _("视频"),
+        "settings.cover_download": _("作品封面下载开关"),
+        "settings.cover_download_help": _(
+            "开启后，下载视频和图集作品的封面图片，图片格式与图文作品下载格式一致"
         ),
         "settings.live_download": _("动态图片下载开关"),
         "settings.live_download_help": _(
             "关闭后，跳过下载图文和图集作品的动态图片文件，需同时开启图文作品下载"
         ),
         "settings.image_format": _("图片下载格式"),
+        "settings.image_quality": _("图片下载质量"),
+        "settings.image_quality_help": _(
+            "0 表示服务器默认质量，1 ~ 100 的整数表示自定义质量等级（1 最低，100 最高）。当“图片下载格式”设为 AUTO 或 PNG 时，此设置不生效。"
+        ),
         "settings.video_preference": _("视频下载偏好"),
         "settings.video_preference_resolution": _("分辨率优先"),
         "settings.video_preference_bitrate": _("码率优先"),

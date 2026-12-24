@@ -7,6 +7,7 @@ from typing import Callable
 from click import (
     Choice,
     Context,
+    IntRange,
     command,
     echo,
     option,
@@ -86,15 +87,15 @@ class CLI:
         return {k: v for k, v in data.items() if v is not None}
 
     @staticmethod
-    def __format_index(index: str) -> list[int]:
+    def __format_index(index: str | None) -> list[int] | None:
         if index:
             result = []
             values = index.split()
             for i in values:
                 with suppress(ValueError):
                     result.append(int(i))
-            return result
-        return []
+            return result or None
+        return None
 
     @staticmethod
     @check_value
@@ -123,7 +124,7 @@ class CLI:
         table.add_column("type", no_wrap=True, style="bold")
         table.add_column(
             "description",
-            no_wrap=True,
+            overflow="fold",
         )
 
         options = (
@@ -168,8 +169,22 @@ class CLI:
                 "choice",
                 _("图文作品文件下载格式，支持：PNG、WEBP、JPEG、HEIC、AUTO"),
             ),
+            (
+                "--image_quality",
+                "-iq",
+                "int",
+                _(
+                    "0 表示服务器默认质量，1 ~ 100 的整数表示自定义质量等级（1 最低，100 最高）。当“图片下载格式”设为 AUTO 或 PNG 时，此设置不生效。"
+                ),
+            ),
             ("--live_download", "-ld", "bool", _("动态图片下载开关")),
-            ("--video_cover_download", "-vcd", "bool", _("视频封面下载开关")),
+            ("--cover_download", "-cd", "bool", _("作品封面下载开关")),
+            (
+                "--album_download_mode",
+                "-adm",
+                "choice",
+                _("以图片或视频形式下载图集作品文件，支持：images、video"),
+            ),
             (
                 "--video_preference",
                 "-vp",
@@ -230,8 +245,8 @@ class CLI:
             ("--version", "-v", "flag", _("查看 XHS-Downloader 版本")),
         )
 
-        for option in options:
-            table.add_row(*option)
+        for row in options:
+            table.add_row(*row)
 
         print(
             Panel(
@@ -310,14 +325,24 @@ class CLI:
     ),
 )
 @option(
+    "--image_quality",
+    "-iq",
+    type=IntRange(0, 100),
+)
+@option(
     "--live_download",
     "-ld",
     type=bool,
 )
 @option(
-    "--video_cover_download",
-    "-vcd",
+    "--cover_download",
+    "-cd",
     type=bool,
+)
+@option(
+    "--album_download_mode",
+    "-adm",
+    type=Choice(["images", "video"]),
 )
 @option(
     "--video_preference",

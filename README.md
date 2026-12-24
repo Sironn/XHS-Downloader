@@ -70,8 +70,12 @@
 <ul>
 <li><code>https://www.xiaohongshu.com/explore/作品ID?xsec_token=XXX</code></li>
 <li><code>https://www.xiaohongshu.com/discovery/item/作品ID?xsec_token=XXX</code></li>
+<li><code>https://www.rednote.com/explore/作品ID?xsec_token=XXX</code></li>
+<li><code>https://www.rednote.com/discovery/item/作品ID?xsec_token=XXX</code></li>
 <li><code>https://www.xiaohongshu.com/user/profile/作者ID/作品ID?xsec_token=XXX</code></li>
+<li><code>https://www.rednote.com/user/profile/作者ID/作品ID?xsec_token=XXX</code></li>
 <li><code>https://xhslink.com/分享码</code></li>
+<li><code>https://xhslink.cn/分享码</code></li>
 <br/>
 <p><b>支持单次输入多个作品链接，链接之间使用空格分隔；程序会自动提取有效链接，无需额外处理！</b></p>
 </ul>
@@ -233,7 +237,7 @@ async def example_api():
 <h2>MCP 模式</h2>
 <details>
 <summary>MCP 模式说明，适合需要启动 MCP 服务接入 AI 助手等工具的开发者（点击展开）</summary>
-<p>MCP 模式为可选功能，源码运行时需额外安装 <code>fastmcp</code> 库，参考命令：<code>pip install "fastmcp&gt;=4.1.0"</code> 或 <code>uv sync --no-dev --extra mcp</code></p>
+<p>MCP 模式为可选功能，源码运行时需额外安装 <code>fastmcp</code> 库，参考命令：<code>pip install "fastmcp&gt;=4.2.7"</code> 或 <code>uv sync --no-dev --extra mcp</code></p>
 <p><b>启动：</b>运行命令：<code>python .\main.py mcp</code></p>
 <p><b>关闭：</b>按下 <code>Ctrl</code> + <code>C</code> 关闭服务器</p>
 <p>调用 MCP 的 HTTP 接口时，客户端必须在请求头中携带 <code>Authorization: Bearer &lt;令牌&gt;</code>；未携带或令牌无效时请求会被拒绝。</p>
@@ -291,6 +295,8 @@ async def example_api():
 <p><b>修改用户脚本语言</b></p>
 <img src="static/screenshot/脚本切换语言.png" alt="切换语言">
 <h2>🌏 连接服务器</h2>
+<details>
+<summary>连接服务器说明，适合需要通过用户脚本向主程序推送下载任务的用户（点击展开）</summary>
 <p>⭐ 本项目支持通过浏览器用户脚本与主程序联动，实现一键推送下载任务。</p>
 <ul><b>功能说明：</b>
 <li>在项目程序的配置文件中，需要将 <code>script_server</code> 参数设置为 <code>true</code></li>
@@ -299,6 +305,21 @@ async def example_api():
 <li>当您在浏览器中访问作品页面时，点击用户脚本菜单中的 <code>推送下载任务</code> 选项</li>
 <li>用户脚本会将下载任务发送给项目程序，由项目程序负责处理和下载文件</li>
 </ul>
+<p>⭐ 用户脚本与程序联动下载的完整图文教程，请查阅 <a href="static/UserScript-Linked-Download-Tutorial.md">用户脚本与程序联动下载教程</a> 或 <a href="https://mp.weixin.qq.com/s/XOnT1P4AWxZn9rBHsRQFdA">微信文章</a>！</p>
+<h3 id="chrome-device-access-permission">Chrome 设备访问权限</h3>
+<p>以下以 Chrome 为例，其他浏览器的权限名称和设置入口可能不同。</p>
+<p>用户脚本连接项目程序时，Chrome 可能会请求授予访问“此设备上的其他应用和服务”的权限。出现提示时，请选择“允许”。</p>
+<img src="static/screenshot/浏览器权限提示.png" alt="Chrome 询问是否允许小红书访问此设备上的其他应用和服务">
+<hr>
+<p>浏览器会记住权限选择，用户脚本无法强制再次显示提示。若未出现提示或此前已选择“禁止”，请按以下步骤修改：</p>
+<ol>
+<li>打开小红书页面，点击地址栏左侧的网站图标，再点击“网站设置”。<br>
+<img src="static/screenshot/网站权限设置.png" alt="Chrome 地址栏网站菜单中的网站设置入口"></li>
+<li>找到“设备上的应用”，将它改为“允许”。<br>
+<img src="static/screenshot/浏览器网站设置.png" alt="Chrome 网站设置中的设备上的应用权限"></li>
+<li>回到小红书页面并刷新。</li>
+</ol>
+</details>
 <h2>📜 脚本说明</h2>
 <ul>
 <li>下载小红书作品文件时，脚本需要花费时间处理文件，请等待片刻，请勿多次点击下载按钮</li>
@@ -330,10 +351,12 @@ async def example():
     avg_delay = 6.0  # 请求数据的间隔时间均值，单位：秒
     record_data = False  # 是否保存作品数据至文件
     image_format = "WEBP"  # 图文作品文件下载格式，支持：AUTO、PNG、WEBP、JPEG、HEIC
+    image_quality = 0  # 0 表示服务器默认质量，1 ~ 100 表示自定义质量等级。image_format 为 AUTO 或 PNG 时不生效
     folder_mode = False  # 是否将每个作品的文件储存至单独的文件夹
     image_download = True  # 图文、图集作品文件下载开关
     video_download = True  # 视频作品文件下载开关
-    video_cover_download = False  # 视频作品封面文件下载开关
+    album_download_mode = "images"  # 图集作品下载形式：images（图片）或 video（视频）
+    cover_download = False  # 作品封面下载开关
     live_download = False  # 图文动图文件下载开关
     download_record = True  # 是否记录下载成功的作品 ID
     language = "zh_CN"  # 设置程序提示语言
@@ -357,10 +380,12 @@ async def example():
         avg_delay=avg_delay,
         record_data=record_data,
         image_format=image_format,
+        image_quality=image_quality,
         folder_mode=folder_mode,
         image_download=image_download,
         video_download=video_download,
-        video_cover_download=video_cover_download,
+        album_download_mode=album_download_mode,
+        cover_download=cover_download,
         live_download=live_download,
         download_record=download_record,
         language=language,
@@ -494,6 +519,12 @@ async def example():
 <td align="center">JPEG</td>
 </tr>
 <tr>
+<td align="center">image_quality</td>
+<td align="center">int</td>
+<td align="center">图片下载质量，适用于图文、图集中的图片以及视频和图集的封面。<code>0</code> 表示服务器默认质量，<code>1</code> ~ <code>100</code> 的整数表示自定义质量等级（<code>1</code> 最低，<code>100</code> 最高）。<br><strong>当 <code>image_format</code> 设为 <code>AUTO</code> 或 <code>PNG</code> 时，<code>image_quality</code> 不生效。</strong></td>
+<td align="center">0</td>
+</tr>
+<tr>
 <td align="center">image_download</td>
 <td align="center">bool</td>
 <td align="center">图文、图集作品文件下载开关</td>
@@ -506,9 +537,15 @@ async def example():
 <td align="center">true</td>
 </tr>
 <tr>
-<td align="center">video_cover_download</td>
+<td align="center">album_download_mode</td>
+<td align="center">str</td>
+<td align="center">图集作品下载形式：<code>images</code> 按图片下载，<code>video</code> 按视频下载</td>
+<td align="center">images</td>
+</tr>
+<tr>
+<td align="center">cover_download</td>
 <td align="center">bool</td>
-<td align="center">视频作品封面下载开关；封面格式与图文作品文件格式一致</td>
+<td align="center">作品封面下载开关，适用于视频和图集；封面格式与图文作品文件格式一致</td>
 <td align="center">false</td>
 </tr>
 <tr>
@@ -575,7 +612,7 @@ async def example():
 </details>
 <h1 id="cookie">🌐 Cookie</h1>
 <ol>
-<li>打开浏览器（可选无痕模式启动），访问 <code>https://www.xiaohongshu.com/explore</code></li>
+<li>打开浏览器（可选无痕模式启动），访问小红书页面</li>
 <li>登录小红书账号（可跳过）</li>
 <li>按下 <code>F12</code> 打开开发人员工具</li>
 <li>选择 <code>网络</code> 选项卡</li>
@@ -726,7 +763,7 @@ A: 由于权限限制，您无法直接触发主仓库的 Actions。请通过 Fo
 <li>作者微信: Downloader_Tools</li>
 <li>微信公众号: Downloader Tools</li>
 <li><b>Discord 社区</b>: <a href="https://discord.com/invite/ZYtmgKud9Y">点击加入社区</a></li>
-<li>QQ 群聊: <a href="https://github.com/JoeanAmier/XHS-Downloader/blob/master/static/QQ%E7%BE%A4%E8%81%8A%E4%BA%8C%E7%BB%B4%E7%A0%81.png">扫码加入群聊</a></li>
+<li>QQ 群聊: <a href="./static/other/QQ群聊二维码.png">扫码加入群聊</a></li>
 </ul>
 <p><b>说明：</b>QQ 群聊仅限于讨论项目使用问题，严禁发布任何广告，严禁讨论任何账号交易、账号流量、流量变现、灰色产业等相关的内容！</p>
 <p>✨ <b>作者的其他开源项目：</b></p>

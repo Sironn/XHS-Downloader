@@ -3,12 +3,31 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, ScrollableContainer
 from textual.screen import Screen
-from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Select
+from textual.validation import Integer
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Footer,
+    Header,
+    Input,
+    Label,
+    RadioButton,
+    RadioSet,
+    Select,
+)
 
-from ..module import IMPERSONATE
+from ..module import IMPERSONATE, Manager
 from ..translation import _
 
 __all__ = ["Setting"]
+
+
+class _SegmentedRadioButton(RadioButton):
+    """仅显示标签，保留 RadioSet 的互斥选择和键盘导航。"""
+
+    BUTTON_LEFT = ""
+    BUTTON_INNER = ""
+    BUTTON_RIGHT = ""
 
 
 class Setting(Screen):
@@ -25,6 +44,21 @@ class Setting(Screen):
         self.data = data
 
     def compose(self) -> ComposeResult:
+        album_download_mode = RadioSet(
+            _SegmentedRadioButton(
+                _("图片"),
+                value=self.data["album_download_mode"] == "images",
+                name="images",
+            ),
+            _SegmentedRadioButton(
+                _("视频"),
+                value=self.data["album_download_mode"] == "video",
+                name="video",
+            ),
+            id="album_download_mode",
+            tooltip=_("以图片或视频形式下载图集作品文件"),
+        )
+        album_download_mode.border_title = _("图集作品下载形式")
         yield Header()
         yield ScrollableContainer(
             Label(
@@ -125,6 +159,21 @@ class Setting(Screen):
                 type="number",
                 id="avg_delay",
             ),
+            Label(
+                _("图片下载质量"),
+                classes="params",
+            ),
+            Input(
+                str(Manager.check_image_quality(self.data["image_quality"])),
+                placeholder="0",
+                type="integer",
+                validators=Integer(minimum=0, maximum=100),
+                valid_empty=True,
+                tooltip=_(
+                    "0 表示服务器默认质量，1 ~ 100 的整数表示自定义质量等级（1 最低，100 最高）。当“图片下载格式”设为 AUTO 或 PNG 时，此设置不生效。"
+                ),
+                id="image_quality",
+            ),
             Label(),
             Container(
                 Checkbox(
@@ -176,9 +225,9 @@ class Setting(Screen):
             Label(),
             Container(
                 Checkbox(
-                    _("视频封面下载开关"),
-                    id="video_cover_download",
-                    value=self.data["video_cover_download"],
+                    _("作品封面下载开关"),
+                    id="cover_download",
+                    value=self.data["cover_download"],
                 ),
                 Checkbox(
                     _("脚本服务器开关"),
@@ -190,6 +239,7 @@ class Setting(Screen):
                     id="proxy_download",
                     value=self.data["proxy_download"],
                 ),
+                album_download_mode,
                 classes="horizontal-layout",
             ),
             Container(
@@ -268,6 +318,12 @@ class Setting(Screen):
 
     @on(Button.Pressed, "#save")
     def save_settings(self):
+        quality = self.query_one("#image_quality", Input)
+        if not quality.is_valid:
+            quality.focus()
+            self.notify(_("图片下载质量必须是 0 ~ 100 的整数"), severity="error")
+            return
+        album_mode = self.query_one("#album_download_mode", RadioSet).pressed_button
         self.dismiss(
             {
                 "mapping_data": self.data.get("mapping_data", {}),
@@ -283,11 +339,12 @@ class Setting(Screen):
                 "avg_delay": float(self.query_one("#avg_delay").value),
                 "record_data": self.query_one("#record_data").value,
                 "image_format": self.query_one("#image_format").value.lower(),
+                "image_quality": int(quality.value or 0),
                 "folder_mode": self.query_one("#folder_mode").value,
                 "language": self.query_one("#language").value,
                 "image_download": self.query_one("#image_download").value,
                 "video_download": self.query_one("#video_download").value,
-                "video_cover_download": self.query_one("#video_cover_download").value,
+                "cover_download": self.query_one("#cover_download").value,
                 "live_download": self.query_one("#live_download").value,
                 "download_record": self.query_one("#download_record").value,
                 "author_archive": self.query_one("#author_archive").value,
@@ -295,6 +352,7 @@ class Setting(Screen):
                 "script_server": self.query_one("#script_server").value,
                 "proxy_download": self.query_one("#proxy_download").value,
                 "video_preference": self.query_one("#video_preference").value,
+                "album_download_mode": album_mode.name,
                 "note_format": self.query_one("#note_format").value,
             }
         )
