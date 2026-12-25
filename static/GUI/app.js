@@ -408,6 +408,8 @@
     const selectAllRecords = document.getElementById("selectAllRecords");
     const invertRecordSelection = document.getElementById("invertRecordSelection");
     const deleteSelectedRecords = document.getElementById("deleteSelectedRecords");
+    const exportHistoryRecords = document.getElementById("exportHistoryRecords");
+    const importHistoryRecords = document.getElementById("importHistoryRecords");
     const selectedRecordCount = document.getElementById("selectedRecordCount");
     const historyPrev = document.getElementById("historyPrev");
     const historyNext = document.getElementById("historyNext");
@@ -422,6 +424,7 @@
     let historyRequestId = 0;
     let historySearchTimer = null;
     let lastHistoryRevision = null;
+    let historyTransferBusy = false;
 
     function recordRows() {
         return [...historyBody.querySelectorAll(".history-record")];
@@ -468,6 +471,8 @@
         invertRecordSelection.disabled = !historyEnabled || rows.length === 0;
         selectedRecordCount.textContent = formatTranslated("history.selected", [selectedRows.length]);
         deleteSelectedRecords.disabled = !historyEnabled || selectedRows.length === 0;
+        exportHistoryRecords.disabled = !historyEnabled || historyTransferBusy;
+        importHistoryRecords.disabled = !historyEnabled || historyTransferBusy;
         updateRecordSummary();
     }
 
@@ -558,6 +563,48 @@
     historyNext.addEventListener("click", () => {
         if (historyPage >= historyPageCount) return;
         void requestHistoryPage(historyPage + 1);
+    });
+
+    function setHistoryTransferBusy(busy) {
+        historyTransferBusy = busy;
+        updateRecordSelection();
+    }
+
+    exportHistoryRecords.addEventListener("click", () => {
+        if (!historyEnabled || historyTransferBusy) return;
+        setHistoryTransferBusy(true);
+        void (async () => {
+            try {
+                const result = await nativeApi.export_history_records();
+                if (!result || result.cancelled) return;
+                if (!result.ok) throw new Error(result.error || translateText("toast.operation_failed"));
+                showToast(formatTranslated("history.exported", [result.count]), "success");
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                showToast(message || translateText("toast.operation_failed"), "warning");
+            } finally {
+                setHistoryTransferBusy(false);
+            }
+        })();
+    });
+
+    importHistoryRecords.addEventListener("click", () => {
+        if (!historyEnabled || historyTransferBusy) return;
+        setHistoryTransferBusy(true);
+        void (async () => {
+            try {
+                const result = await nativeApi.import_history_records();
+                if (!result || result.cancelled) return;
+                if (!result.ok) throw new Error(result.error || translateText("toast.operation_failed"));
+                showToast(formatTranslated("history.imported", [result.added, result.skipped]), "success");
+                await requestHistoryPage(1);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                showToast(message || translateText("toast.operation_failed"), "warning");
+            } finally {
+                setHistoryTransferBusy(false);
+            }
+        })();
     });
 
     function toggleHistoryRow(row) {
@@ -1125,6 +1172,153 @@
         });
     }
 
+    // =====================================================================
+    // 设置页自动兜底（以后新增设置项 / 合并上游设置改动，先看这里）
+    //
+    // 1. 手写清单不动：applyNativeSettings / collectNativeSettings 里的 27 项
+    //    仍按原逻辑维护；下面 MANUAL_SETTING_CONTROL_IDS 里的控件会被兜底逻辑跳过，
+    //    两边不会重复或互相干扰。
+    // 2. 兜底范围：settingsPanel 内「不属于手写清单」的普通表单控件
+    //    （input / select / textarea）：保存时自动收集、加载时自动回填、
+    //    输入/选择变化时自动触发防抖保存（事件委托，不用逐个绑监听）。
+    // 3. 键名确定顺序（显式覆盖优先）：
+    //    ① 控件带 data-setting="键名" 时直接用该键名（覆盖 id 推断）；
+    //    ② 否则用 id 推导：必须 settings 开头 + 驼峰字段名，
+    //       如 settingsImageCompression → image_compression。
+    // 4. 取值规则：checkbox → true/false；number / range → 数字（空值按 0）；
+    //    其余 → 原始字符串（不额外 trim）。
+    // 5. 兜底不了的特殊控件仍需手写：按钮组（settingsAlbumDownloadMode）、
+    //    自定义编辑器（nameFormatEditor）、radio / hidden 等非常规控件；
+    //    若普通控件 id 不符合约定，给它加 data-setting 即可，不用改这里。
+    // 6. 后端保存只接收 Settings.default 中已定义的键，认不出的键会被忽略，
+    //    所以多扫描到的控件不会污染已有配置。
+    // =====================================================================
+
+    // 手写清单已覆盖的控件 id（27 项）。手写逻辑新增/改名控件时要同步这里。
+    const MANUAL_SETTING_CONTROL_IDS = new Set([
+        "settingsWorkPath",
+        "settingsFolderName",
+        "nameFormatEditor",
+        "settingsImageDownload",
+        "settingsVideoDownload",
+        "settingsAlbumDownloadMode",
+        "settingsLiveDownload",
+        "settingsCoverDownload",
+        "settingsImageFormat",
+        "settingsImageQuality",
+        "settingsVideoPreference",
+        "settingsNoteFormat",
+        "settingsFolderMode",
+        "settingsAuthorArchive",
+        "settingsDownloadRecord",
+        "settingsRecordData",
+        "settingsWriteMtime",
+        "settingsCookie",
+        "settingsImpersonate",
+        "settingsProxy",
+        "settingsTimeout",
+        "settingsMaxRetry",
+        "settingsAvgDelay",
+        "settingsChunkSize",
+        "settingsLanguage",
+        "settingsScriptServer",
+        "settingsProxyDownload",
+    ]);
+
+    // 这些 input 类型不是普通可收集设置，自动兜底直接跳过。
+    const FALLBACK_SKIPPED_INPUT_TYPES = new Set([
+        "radio",
+        "file",
+        "hidden",
+        "submit",
+        "button",
+        "reset",
+        "image",
+        "password",
+    ]);
+
+    /**
+     * 计算一个控件交给兜底逻辑时使用的配置键名；返回空字符串表示不参与兜底。
+     * 优先使用 data-setting 显式覆盖；其次要求控件不是手写清单里的 id，
+     * 再按 settingsXxx → xxx 的命名约定推导。
+     */
+    function fallbackSettingKey(control) {
+        if (!(control instanceof Element)) return "";
+        if (control.tagName === "INPUT" && FALLBACK_SKIPPED_INPUT_TYPES.has(control.type)) return "";
+        const explicit = typeof control.dataset?.setting === "string" ? control.dataset.setting.trim() : "";
+        if (explicit) return explicit;
+        if (MANUAL_SETTING_CONTROL_IDS.has(control.id)) return "";
+        if (!control.id.startsWith("settings") || control.id.length <= "settings".length) return "";
+        const key = control.id
+            .slice("settings".length)
+            .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+            .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+            .toLowerCase();
+        return /^[a-z][a-z0-9_]*$/.test(key) ? key : "";
+    }
+
+    /** 遍历兜底控件（普通 input / select / textarea），每次实时查询以兼容后插入的控件。 */
+    function fallbackSettingControls() {
+        if (!settingsPanel) return [];
+        return Array.from(settingsPanel.querySelectorAll("input, select, textarea"))
+            .filter((control) => Boolean(fallbackSettingKey(control)));
+    }
+
+    /** 按控件类型取兜底值：勾选框 → 布尔；数字/滑块 → 数字；其余 → 原字符串。 */
+    function readFallbackSettingValue(control) {
+        if (control.tagName === "INPUT") {
+            if (control.type === "checkbox") return control.checked;
+            if (control.type === "number" || control.type === "range") {
+                return Number(control.value);
+            }
+        }
+        return control.value;
+    }
+
+    /** 加载配置时回填兜底控件：仅当后端配置里确实有这个键才写入。 */
+    function applyFallbackSettings(settings) {
+        if (!settings) return;
+        fallbackSettingControls().forEach((control) => {
+            const key = fallbackSettingKey(control);
+            if (!Object.prototype.hasOwnProperty.call(settings, key)) return;
+            const value = settings[key];
+            if (control.tagName === "INPUT" && control.type === "checkbox") {
+                control.checked = Boolean(value);
+            } else {
+                control.value = value == null ? "" : String(value);
+            }
+        });
+    }
+
+    /** 保存时把兜底控件拼进手写配置；手写清单已有的键不覆盖。 */
+    function addFallbackSettings(values) {
+        fallbackSettingControls().forEach((control) => {
+            const key = fallbackSettingKey(control);
+            // 对应键已在手写清单里时以手写结果为准（例如带 data-setting 的覆盖控件除外）。
+            if (Object.prototype.hasOwnProperty.call(values, key)) return;
+            values[key] = readFallbackSettingValue(control);
+        });
+        return values;
+    }
+
+    let fallbackAutoSaveBound = false;
+
+    /**
+     * 兜底控件的保存触发：在设置面板上做一次事件委托，
+     * 面板里任意新增的普通控件（或带 data-setting 的控件）一编辑就能自动保存，
+     * 不需要逐个写 addEventListener。
+     */
+    function bindFallbackSettingsAutoSave() {
+        if (fallbackAutoSaveBound || !settingsPanel) return;
+        fallbackAutoSaveBound = true;
+        const handleEdit = (event) => {
+            if (!settingsLoaded) return;
+            if (fallbackSettingKey(event.target)) scheduleSettingsSave();
+        };
+        settingsPanel.addEventListener("input", handleEdit);
+        settingsPanel.addEventListener("change", handleEdit);
+    }
+
     function setAlbumDownloadMode(mode) {
         document.querySelectorAll("#settingsAlbumDownloadMode [data-mode]").forEach((button) => {
             const selected = button.dataset.mode === mode;
@@ -1170,6 +1364,8 @@
         document.getElementById("settingsLanguage").value = settings.language;
         document.getElementById("settingsScriptServer").checked = Boolean(settings.script_server);
         document.getElementById("settingsProxyDownload").checked = Boolean(settings.proxy_download);
+        // 手写清单之外的新增设置项：按 data-setting 或控件 id 约定自动回填。
+        applyFallbackSettings(settings);
         settingsLoaded = true;
         bindSettingsAutoSave();
     }
@@ -1195,7 +1391,7 @@
         // 名称格式以 %字段% 模板字符串提交，后端还原英文显示名并校验占位符。
         const chunkSize = Math.max(
             1, Number.parseInt(document.getElementById("settingsChunkSize").value, 10) || 2097152);
-        return {
+        const values = {
             work_path: document.getElementById("settingsWorkPath").value.trim(),
             folder_name: document.getElementById("settingsFolderName").value.trim() || "Download",
             name_format: nameFormatValue(),
@@ -1226,6 +1422,8 @@
             script_server: document.getElementById("settingsScriptServer").checked,
             proxy_download: document.getElementById("settingsProxyDownload").checked,
         };
+        // 手写清单之外的新增设置项：按 data-setting 或控件 id 约定自动兜底收集。
+        return addFallbackSettings(values);
     }
 
     // 设置项修改后自动保存：防抖后静默提交，避免与状态轮询争抢表单内容。
@@ -1273,6 +1471,8 @@
                 await refreshUiTranslations();
             });
         });
+        // 兜底控件（以后上游新增的普通设置项）统一由面板事件委托触发保存。
+        bindFallbackSettingsAutoSave();
     }
 
     function renderNativeMonitor(monitor) {

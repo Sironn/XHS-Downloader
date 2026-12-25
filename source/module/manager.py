@@ -164,7 +164,7 @@ class Manager:
             "avif",
         }:
             return i
-        return "jpeg"
+        return "png"
 
     @staticmethod
     def check_image_quality(value: int) -> int:

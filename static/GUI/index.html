@@ -343,8 +343,15 @@
             <section class="view history-view" data-page="history">
                 <div class="page-heading">
                     <div><h2 data-i18n="nav.history"></h2></div>
-                    <button class="secondary-button danger-subtle" id="deleteSelectedRecords" type="button" disabled>
-                        <span data-i18n="history.delete_selected"></span></button>
+                    <div class="history-actions">
+                        <button class="secondary-button" id="importHistoryRecords" type="button" disabled>
+                            <span data-i18n="history.import_records"></span></button>
+                        <button class="secondary-button" id="exportHistoryRecords" type="button" disabled>
+                            <span data-i18n="history.export_records"></span></button>
+                        <button class="secondary-button danger-subtle" id="deleteSelectedRecords" type="button"
+                                disabled>
+                            <span data-i18n="history.delete_selected"></span></button>
+                    </div>
                 </div>
                 <div class="history-tools">
                     <div class="search-box">

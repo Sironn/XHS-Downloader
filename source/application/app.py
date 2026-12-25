@@ -148,7 +148,7 @@ class XHS:
         max_retry=5,
         avg_delay: float | int = 6.0,
         record_data=False,
-        image_format="JPEG",
+        image_format="PNG",
         image_download=True,
         video_download=True,
         cover_download=False,

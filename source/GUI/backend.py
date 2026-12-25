@@ -7,6 +7,7 @@ from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
+from json import dumps, loads
 from pathlib import Path
 from re import search
 from subprocess import DEVNULL, Popen
@@ -610,6 +611,85 @@ class GuiBackend:
                 self.add_log(_("删除下载记录成功"), "info")
         return await self.get_history_page(query, page)
 
+    async def export_history_records(self, path: str) -> dict[str, Any]:
+        """把全部下载记录导出为 JSON 文件。"""
+
+        if not (self.xhs and self.xhs.manager.download_record):
+            return {"ok": False, "error": _("作品下载记录功能已关闭")}
+        try:
+            ids = await self.xhs.id_recorder.export_ids()
+            payload = {
+                "app": "XHS-Downloader",
+                "version": 1,
+                "exported_at": now_text(),
+                "count": len(ids),
+                "records": ids,
+            }
+            target = Path(path)
+            await asyncio.to_thread(
+                target.write_text,
+                dumps(payload, ensure_ascii=False, indent=4),
+                encoding="utf-8",
+            )
+        except Exception as error:
+            return {
+                "ok": False,
+                "error": _("导出下载记录失败：{0}").format(error),
+            }
+        self.add_log(_("已导出 {0} 条下载记录").format(len(ids)), "success")
+        return {"ok": True, "count": len(ids), "path": str(target)}
+
+    async def import_history_records(self, path: str) -> dict[str, Any]:
+        """读取 JSON 文件并把作品 ID 合并进下载记录。"""
+
+        if not (self.xhs and self.xhs.manager.download_record):
+            return {"ok": False, "error": _("作品下载记录功能已关闭")}
+        try:
+            content = await asyncio.to_thread(
+                Path(path).read_text,
+                encoding="utf-8-sig",
+            )
+            payload = loads(content)
+        except (OSError, ValueError) as error:
+            return {
+                "ok": False,
+                "error": _("读取导入文件失败：{0}").format(error),
+            }
+        records = payload.get("records") if isinstance(payload, dict) else payload
+        if not isinstance(records, list):
+            return {"ok": False, "error": _("导入文件格式无效")}
+        ids = []
+        seen = set()
+        for item in records:
+            if isinstance(item, bool) or not isinstance(item, (str, int)):
+                continue
+            value = str(item).strip()
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            ids.append(value)
+        if not ids:
+            return {"ok": False, "error": _("导入文件中没有有效的作品 ID")}
+        try:
+            added = await self.xhs.id_recorder.merge_ids(ids)
+        except Exception as error:
+            return {
+                "ok": False,
+                "error": _("导入下载记录失败：{0}").format(error),
+            }
+        skipped = len(ids) - added
+        self.history_revision += 1
+        self.add_log(
+            _("已导入下载记录：新增 {0} 条，跳过 {1} 条").format(added, skipped),
+            "success",
+        )
+        return {
+            "ok": True,
+            "added": added,
+            "skipped": skipped,
+            "total": len(ids),
+        }
+
     async def get_settings(self) -> dict[str, Any]:
         """返回当前配置及实际生效的保存根路径。"""
 
@@ -873,6 +953,47 @@ class GuiApi:
 
         return self._backend.call(
             self._backend.delete_history_records(ids, query, page)
+        )
+
+    def export_history_records(self) -> dict[str, Any]:
+        """打开保存对话框并导出全部下载记录为 JSON 文件。"""
+
+        if not self._window:
+            raise RuntimeError("GUI 窗口尚未就绪")
+        file_dialog = getattr(webview, "FileDialog", None)
+        dialog_type = file_dialog.SAVE if file_dialog else webview.SAVE_DIALOG
+        default_name = (
+            f"xhs-downloader-records-"
+            f"{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+        )
+        selected = self._window.create_file_dialog(
+            dialog_type,
+            save_filename=default_name,
+        )
+        if not selected:
+            return {"ok": False, "cancelled": True}
+        # macOS 的保存对话框返回单个路径字符串，其他平台返回路径列表
+        target = selected if isinstance(selected, str) else str(selected[0])
+        if not target.lower().endswith(".json"):
+            target += ".json"
+        return self._backend.call(self._backend.export_history_records(target))
+
+    def import_history_records(self) -> dict[str, Any]:
+        """打开文件选择框并把 JSON 文件中的记录合并进当前下载记录。"""
+
+        if not self._window:
+            raise RuntimeError("GUI 窗口尚未就绪")
+        file_dialog = getattr(webview, "FileDialog", None)
+        dialog_type = file_dialog.OPEN if file_dialog else webview.OPEN_DIALOG
+        selected = self._window.create_file_dialog(
+            dialog_type,
+            allow_multiple=False,
+        )
+        if not selected:
+            return {"ok": False, "cancelled": True}
+        target = selected if isinstance(selected, str) else str(selected[0])
+        return self._backend.call(
+            self._backend.import_history_records(target)
         )
 
     def get_settings(self) -> dict[str, Any]:

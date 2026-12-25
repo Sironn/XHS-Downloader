@@ -1226,6 +1226,13 @@ input:checked + .checkmark {
     margin-bottom: 10px;
 }
 
+.history-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
 .history-view {
     max-width: 760px;
 }

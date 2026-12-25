@@ -1384,3 +1384,44 @@ msgstr "RedNote web cookie, no login required, parameters not set"
 
 #~ msgid "内置 Chrome User Agent"
 #~ msgstr "Chrome User Agent"
+
+#: source/GUI/ui_strings.py
+msgid "导出记录"
+msgstr "Export records"
+
+#: source/GUI/ui_strings.py
+msgid "导入记录"
+msgstr "Import records"
+
+#: source/GUI/ui_strings.py
+#, python-brace-format
+msgid "已导出 {0} 条下载记录"
+msgstr "Exported {0} download records"
+
+#: source/GUI/ui_strings.py
+#, python-brace-format
+msgid "已导入下载记录：新增 {0} 条，跳过 {1} 条"
+msgstr "Imported download records: {0} added, {1} skipped"
+
+#: source/GUI/backend.py
+#, python-brace-format
+msgid "导出下载记录失败：{0}"
+msgstr "Failed to export download records: {0}"
+
+#: source/GUI/backend.py
+#, python-brace-format
+msgid "读取导入文件失败：{0}"
+msgstr "Failed to read import file: {0}"
+
+#: source/GUI/backend.py
+msgid "导入文件格式无效"
+msgstr "Invalid import file format"
+
+#: source/GUI/backend.py
+msgid "导入文件中没有有效的作品 ID"
+msgstr "No valid note ID found in import file"
+
+#: source/GUI/backend.py
+#, python-brace-format
+msgid "导入下载记录失败：{0}"
+msgstr "Failed to import download records: {0}"
