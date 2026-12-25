@@ -1,0 +1,175 @@
+name: Build Test
+
+# 测试构建：任意分支可手动运行，不修改版本号，只上传 Artifacts。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xhs-downloader-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+  UV_DEFAULT_INDEX: https://pypi.org/simple
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --no-dev --no-install-project --python 3.12
+          uv pip install cx_Freeze
+
+      - name: Read version
+        shell: bash
+        run: |
+          MAJOR=$(awk -F' = ' '/^VERSION_MAJOR = / {print $2}' source/module/static.py)
+          MINOR=$(awk -F' = ' '/^VERSION_MINOR = / {print $2}' source/module/static.py)
+          BETA=$(awk -F' = ' '/^VERSION_BETA = / {print $2}' source/module/static.py)
+          echo "APP_VERSION=${MAJOR}.${MINOR}" >> "$GITHUB_ENV"
+          if [ "$BETA" = "True" ]; then
+            echo "FILE_VERSION=${MAJOR}.${MINOR}-beta" >> "$GITHUB_ENV"
+          else
+            echo "FILE_VERSION=${MAJOR}.${MINOR}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build executable files
+        run: uv run python setup.py build_exe --build-exe dist/XHS-Downloader
+
+      - name: Verify executable
+        run: uv run python -c "import subprocess; subprocess.run([r'dist/XHS-Downloader/XHS-Downloader.exe', '--version'], check=True)"
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$env:FILE_VERSION" "installer\windows\XHS-Downloader.iss"
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: xhs-downloader-windows-x64-${{ github.ref_name }}-${{ github.sha }}
+          path: dist/XHS-Downloader-v*-Windows-x64-Setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: Build macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: intel
+            arch_name: Intel
+            runner: macos-15-intel
+          - arch: apple-silicon
+            arch_name: AppleSilicon
+            runner: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --no-dev --no-install-project --python 3.12
+          uv pip install cx_Freeze
+
+      - name: Read version
+        run: |
+          MAJOR=$(awk -F' = ' '/^VERSION_MAJOR = / {print $2}' source/module/static.py)
+          MINOR=$(awk -F' = ' '/^VERSION_MINOR = / {print $2}' source/module/static.py)
+          BETA=$(awk -F' = ' '/^VERSION_BETA = / {print $2}' source/module/static.py)
+          echo "APP_VERSION=${MAJOR}.${MINOR}" >> "$GITHUB_ENV"
+          if [ "$BETA" = "True" ]; then
+            echo "FILE_VERSION=${MAJOR}.${MINOR}-beta" >> "$GITHUB_ENV"
+          else
+            echo "FILE_VERSION=${MAJOR}.${MINOR}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build executable files
+        run: uv run python setup.py build_exe --build-exe dist/XHS-Downloader
+
+      - name: Verify executable
+        run: uv run python -c "import subprocess; subprocess.run(['dist/XHS-Downloader/XHS-Downloader', '--version'], check=True)"
+
+      - name: Package macOS app and dmg
+        run: |
+          set -euo pipefail
+          APP="dist/XHS-Downloader.app"
+          rm -rf "$APP" dist/dmg
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp -R dist/XHS-Downloader/. "$APP/Contents/MacOS/"
+          cp static/XHS-Downloader.icns "$APP/Contents/Resources/"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleDevelopmentRegion</key>
+              <string>zh_CN</string>
+              <key>CFBundleDisplayName</key>
+              <string>XHS-Downloader</string>
+              <key>CFBundleExecutable</key>
+              <string>XHS-Downloader</string>
+              <key>CFBundleIconFile</key>
+              <string>XHS-Downloader.icns</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.sironn.xhs-downloader</string>
+              <key>CFBundleInfoDictionaryVersion</key>
+              <string>6.0</string>
+              <key>CFBundleName</key>
+              <string>XHS-Downloader</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${APP_VERSION}.0</string>
+              <key>CFBundleVersion</key>
+              <string>${APP_VERSION}.0</string>
+              <key>LSApplicationCategoryType</key>
+              <string>public.app-category.utilities</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>11.0</string>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+              <key>NSPrincipalClass</key>
+              <string>NSApplication</string>
+          </dict>
+          </plist>
+          EOF
+          mkdir -p dist/dmg
+          cp -R "$APP" dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "XHS-Downloader" -srcfolder dist/dmg -ov -format UDZO \
+            "dist/XHS-Downloader-v${FILE_VERSION}-macOS-${{ matrix.arch_name }}.dmg"
+
+      - name: Upload macOS ${{ matrix.arch }} artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: xhs-downloader-macos-${{ matrix.arch }}-${{ github.ref_name }}-${{ github.sha }}
+          path: dist/XHS-Downloader-v*-macOS-${{ matrix.arch_name }}.dmg
+          if-no-files-found: error
+          retention-days: 14

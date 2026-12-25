@@ -1,0 +1,386 @@
+name: Auto Release
+
+# 正式发布：仅在开发分支 develop 上手动运行。
+# 流程：锁定 SHA → CI 内写入新版本 → 三端全成功 → merge 到 master → 推版本/Tag/Release → 同步 develop。
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "版本升级级别（current 直接发布当前版本 / minor / major）"
+        type: choice
+        options:
+          - current
+          - minor
+          - major
+        default: current
+
+permissions:
+  contents: write
+
+concurrency:
+  group: xhs-downloader-auto-release
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+  UV_DEFAULT_INDEX: https://pypi.org/simple
+
+jobs:
+  prepare:
+    name: Validate and calculate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      source_sha: ${{ steps.meta.outputs.source_sha }}
+    steps:
+      - name: Ensure workflow runs on develop
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/develop" ]; then
+            echo "::error::Auto Release 只能在 develop 分支上运行（当前: $GITHUB_REF）。"
+            exit 1
+          fi
+
+      - name: Checkout develop
+        uses: actions/checkout@v7
+        with:
+          ref: develop
+          fetch-depth: 0
+
+      - name: Calculate version and lock commit
+        id: meta
+        env:
+          BUMP: ${{ inputs.bump }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Locked source SHA: $SOURCE_SHA"
+
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          text = pathlib.Path("source/module/static.py").read_text(encoding="utf-8")
+          major = int(re.search(r"^VERSION_MAJOR = (\d+)", text, re.M).group(1))
+          minor = int(re.search(r"^VERSION_MINOR = (\d+)", text, re.M).group(1))
+          bump = os.environ.get("BUMP", "current")
+          if bump == "minor":
+              minor += 1
+          elif bump == "major":
+              major += 1
+              minor = 0
+          elif bump != "current":
+              raise SystemExit(f"Invalid bump: {bump}")
+          version = f"{major}.{minor}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"version={version}\n")
+          print(f"Bump={bump}: {major}.{minor}")
+          PY
+
+          VERSION="$(grep '^version=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2)"
+          if gh release view "v${VERSION}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::Release v${VERSION} 已存在。"
+            exit 1
+          fi
+          if git ls-remote --tags origin "refs/tags/v${VERSION}" | grep -q .; then
+            echo "::error::Tag v${VERSION} 已存在。"
+            exit 1
+          fi
+
+  build-windows:
+    name: Build Windows x64
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout locked commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --no-dev --no-install-project --python 3.12
+          uv pip install cx_Freeze
+
+      - name: Apply release version in workspace only
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          uv run python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          major, minor = os.environ["VERSION"].split(".")[:2]
+          path = pathlib.Path("source/module/static.py")
+          text = path.read_text(encoding="utf-8")
+          text = re.sub(r"^VERSION_MAJOR = \d+", f"VERSION_MAJOR = {major}", text, flags=re.M)
+          text = re.sub(r"^VERSION_MINOR = \d+", f"VERSION_MINOR = {minor}", text, flags=re.M)
+          text = re.sub(r"^VERSION_BETA = (?:True|False)", "VERSION_BETA = False", text, flags=re.M)
+          path.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Set build env
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "FILE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build executable files
+        run: uv run python setup.py build_exe --build-exe dist/XHS-Downloader
+
+      - name: Verify executable
+        run: uv run python -c "import subprocess; subprocess.run([r'dist/XHS-Downloader/XHS-Downloader.exe', '--version'], check=True)"
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$env:FILE_VERSION" "installer\windows\XHS-Downloader.iss"
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: xhs-downloader-windows-x64
+          path: dist/XHS-Downloader-v*-Windows-x64-Setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: Build macOS ${{ matrix.arch }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: intel
+            arch_name: Intel
+            runner: macos-15-intel
+          - arch: apple-silicon
+            arch_name: AppleSilicon
+            runner: macos-15
+    steps:
+      - name: Checkout locked commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --no-dev --no-install-project --python 3.12
+          uv pip install cx_Freeze
+
+      - name: Apply release version in workspace only
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          uv run python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          major, minor = os.environ["VERSION"].split(".")[:2]
+          path = pathlib.Path("source/module/static.py")
+          text = path.read_text(encoding="utf-8")
+          text = re.sub(r"^VERSION_MAJOR = \d+", f"VERSION_MAJOR = {major}", text, flags=re.M)
+          text = re.sub(r"^VERSION_MINOR = \d+", f"VERSION_MINOR = {minor}", text, flags=re.M)
+          text = re.sub(r"^VERSION_BETA = (?:True|False)", "VERSION_BETA = False", text, flags=re.M)
+          path.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Set build env
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "FILE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build executable files
+        run: uv run python setup.py build_exe --build-exe dist/XHS-Downloader
+
+      - name: Verify executable
+        run: uv run python -c "import subprocess; subprocess.run(['dist/XHS-Downloader/XHS-Downloader', '--version'], check=True)"
+
+      - name: Package macOS app and dmg
+        run: |
+          set -euo pipefail
+          APP="dist/XHS-Downloader.app"
+          rm -rf "$APP" dist/dmg
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp -R dist/XHS-Downloader/. "$APP/Contents/MacOS/"
+          cp static/XHS-Downloader.icns "$APP/Contents/Resources/"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleDevelopmentRegion</key>
+              <string>zh_CN</string>
+              <key>CFBundleDisplayName</key>
+              <string>XHS-Downloader</string>
+              <key>CFBundleExecutable</key>
+              <string>XHS-Downloader</string>
+              <key>CFBundleIconFile</key>
+              <string>XHS-Downloader.icns</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.sironn.xhs-downloader</string>
+              <key>CFBundleInfoDictionaryVersion</key>
+              <string>6.0</string>
+              <key>CFBundleName</key>
+              <string>XHS-Downloader</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${APP_VERSION}.0</string>
+              <key>CFBundleVersion</key>
+              <string>${APP_VERSION}.0</string>
+              <key>LSApplicationCategoryType</key>
+              <string>public.app-category.utilities</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>11.0</string>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+              <key>NSPrincipalClass</key>
+              <string>NSApplication</string>
+          </dict>
+          </plist>
+          EOF
+          mkdir -p dist/dmg
+          cp -R "$APP" dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "XHS-Downloader" -srcfolder dist/dmg -ov -format UDZO \
+            "dist/XHS-Downloader-v${FILE_VERSION}-macOS-${{ matrix.arch_name }}.dmg"
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: xhs-downloader-macos-${{ matrix.arch }}
+          path: dist/XHS-Downloader-v*-macOS-${{ matrix.arch_name }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Merge, tag and publish
+    needs:
+      - prepare
+      - build-windows
+      - build-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Merge locked commit into master and publish
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin master develop
+          git checkout -B master origin/master
+
+          if ! git merge --no-ff "$SOURCE_SHA" -m "chore(release): merge develop ${SOURCE_SHA:0:7} for v${VERSION}"; then
+            echo "::error::将锁定的 develop 提交合并进 master 时发生冲突，已中止发布。请人工处理后再运行。"
+            git merge --abort || true
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          major, minor = os.environ["VERSION"].split(".")[:2]
+          path = pathlib.Path("source/module/static.py")
+          text = path.read_text(encoding="utf-8")
+          text = re.sub(r"^VERSION_MAJOR = \d+", f"VERSION_MAJOR = {major}", text, flags=re.M)
+          text = re.sub(r"^VERSION_MINOR = \d+", f"VERSION_MINOR = {minor}", text, flags=re.M)
+          text = re.sub(r"^VERSION_BETA = (?:True|False)", "VERSION_BETA = False", text, flags=re.M)
+          path.write_text(text, encoding="utf-8")
+          PY
+
+          git add source/module/static.py
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): bump version to v${VERSION}"
+          fi
+
+          git push origin HEAD:master
+          RELEASE_COMMIT="$(git rev-parse HEAD)"
+          echo "release_commit=$RELEASE_COMMIT" >> "$GITHUB_ENV"
+
+          git tag "v${VERSION}" "$RELEASE_COMMIT"
+          git push origin "v${VERSION}"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: xhs-downloader-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release create "v${VERSION}" release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${RELEASE_COMMIT}" \
+            --title "XHS-Downloader V${VERSION}" \
+            --generate-notes
+
+      - name: Sync version back to develop
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch origin develop
+          git checkout -B develop origin/develop
+
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          major, minor = os.environ["VERSION"].split(".")[:2]
+          path = pathlib.Path("source/module/static.py")
+          text = path.read_text(encoding="utf-8")
+          text = re.sub(r"^VERSION_MAJOR = \d+", f"VERSION_MAJOR = {major}", text, flags=re.M)
+          text = re.sub(r"^VERSION_MINOR = \d+", f"VERSION_MINOR = {minor}", text, flags=re.M)
+          text = re.sub(r"^VERSION_BETA = (?:True|False)", "VERSION_BETA = False", text, flags=re.M)
+          path.write_text(text, encoding="utf-8")
+          PY
+
+          git add source/module/static.py
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): sync version to v${VERSION}"
+            git push origin HEAD:develop
+          else
+            echo "develop already at v${VERSION}"
+          fi
