@@ -1,3 +1,5 @@
+from re import sub as re_sub
+
 from ..module import Manager
 from ..translation import _, switch_language
 
@@ -86,8 +88,10 @@ def get_ui_messages() -> dict[str, str]:
         "history.no_match": _("未找到匹配的作品 ID"),
         "history.read_failed": _("读取下载记录失败"),
         "history.deleted_selected": _("已删除 {0} 条下载记录"),
-        "settings.discard": _("放弃更改"),
-        "settings.save": _("保存配置"),
+        "history.export_records": _("导出记录"),
+        "history.import_records": _("导入记录"),
+        "history.exported": _("已导出 {0} 条下载记录"),
+        "history.imported": _("已导入下载记录：新增 {0} 条，跳过 {1} 条"),
         "settings.download": _("下载设置"),
         "settings.archive": _("归档与记录"),
         "settings.network": _("网络与请求"),
@@ -98,22 +102,29 @@ def get_ui_messages() -> dict[str, str]:
         "settings.folder_name": _("作品文件夹"),
         "settings.folder_name_help": _("工作目录下用于保存作品文件的文件夹名称"),
         "settings.name_format": _("作品文件名称格式"),
-        "settings.name_format_help": _("已启用字段按顺序以下划线拼接为作品文件名称"),
-        "settings.enabled_fields": _("已启用字段"),
-        "settings.disabled_fields": _("未启用字段"),
+        "settings.name_format_preview": _("名称预览"),
+        "settings.insert_field": _("插入字段"),
         "settings.image_download": _("图文作品下载开关"),
         "settings.image_download_help": _("关闭后，跳过下载图文和图集作品文件"),
         "settings.video_download": _("视频作品下载开关"),
         "settings.video_download_help": _("关闭后，跳过下载视频作品文件"),
-        "settings.video_cover_download": _("视频封面下载开关"),
-        "settings.video_cover_download_help": _(
-            "开启后，下载视频作品的封面图片，图片格式与图文作品下载格式一致"
+        "settings.album_download_mode": _("图集作品下载形式"),
+        "settings.album_download_mode_help": _("以图片或视频形式下载图集作品文件"),
+        "settings.album_download_mode_images": _("图片"),
+        "settings.album_download_mode_video": _("视频"),
+        "settings.cover_download": _("作品封面下载开关"),
+        "settings.cover_download_help": _(
+            "开启后，下载视频和图集作品的封面图片，图片格式与图文作品下载格式一致"
         ),
         "settings.live_download": _("动态图片下载开关"),
         "settings.live_download_help": _(
             "关闭后，跳过下载图文和图集作品的动态图片文件，需同时开启图文作品下载"
         ),
         "settings.image_format": _("图片下载格式"),
+        "settings.image_quality": _("图片下载质量"),
+        "settings.image_quality_help": _(
+            "0 表示服务器默认质量，1 ~ 100 的整数表示自定义质量等级（1 最低，100 最高）。当“图片下载格式”设为 AUTO 或 PNG 时，此设置不生效。"
+        ),
         "settings.video_preference": _("视频下载偏好"),
         "settings.video_preference_resolution": _("分辨率优先"),
         "settings.video_preference_bitrate": _("码率优先"),
@@ -160,8 +171,6 @@ def get_ui_messages() -> dict[str, str]:
         "settings.script_server_help": _(
             "启动 WebSocket 服务，接收来自用户脚本的下载任务"
         ),
-        "settings.saved": _("程序配置已保存"),
-        "settings.discarded": _("已放弃未保存更改"),
         "about.description": _("小红书（XiaoHongShu、RedNote）作品采集工具"),
         "about.version": _("程序版本"),
         "about.author": _("项目作者"),
@@ -195,8 +204,6 @@ def get_ui_messages() -> dict[str, str]:
         "toast.no_supported_link": _("提取小红书作品链接失败"),
         "toast.links_copied": _("已复制 {0} 个链接"),
         "toast.no_links_to_copy": _("当前筛选下没有作品"),
-        "name.drag_disable": _("拖动调整顺序，点击停用"),
-        "name.drag_enable": _("拖动或点击启用"),
     }
 
 
@@ -219,11 +226,15 @@ def _build_name_format_labels(language: str) -> dict[str, str]:
     }
 
 
-def normalize_name_format_field(field: str) -> str:
-    """将前端提交的中文或英文显示名称转换为后端中文字段值。"""
+def normalize_name_format_template(template: str) -> str:
+    """将模板中占位符的英文显示名还原为后端中文字段值。
 
-    if field in NAME_FORMAT_FIELDS:
-        return field
-    if field in NAME_FORMAT_VALUES:
-        return NAME_FORMAT_VALUES[field]
-    return field
+    前端提交的模板使用 %字段% 占位符；英文字段显示名通过映射还原，
+    中文字段原样保留，未知占位符原样保留交由 Manager 校验兜底。
+    """
+
+    def _normalize(match) -> str:
+        field = match.group(1)
+        return f"%{NAME_FORMAT_VALUES.get(field, field)}%"
+
+    return re_sub(r"%([^%]+)%", _normalize, template)

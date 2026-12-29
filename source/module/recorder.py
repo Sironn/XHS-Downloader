@@ -44,6 +44,28 @@ class IDRecorder:
             await self.database.execute("REPLACE INTO explore_id VALUES (?);", (id_,))
             await self.database.commit()
 
+    async def export_ids(self) -> list[str]:
+        """按写入顺序返回全部作品 ID，用于导出下载记录。"""
+
+        if not self.switch:
+            return []
+        await self.cursor.execute("SELECT ID FROM explore_id ORDER BY rowid")
+        return [row[0] for row in await self.cursor.fetchall()]
+
+    async def merge_ids(self, ids: list[str]) -> int:
+        """批量合并作品 ID：已有记录保持不变，返回新增数量。"""
+
+        if not self.switch or not ids:
+            return 0
+        before = await self.count()
+        await self.cursor.executemany(
+            "INSERT OR IGNORE INTO explore_id (ID) VALUES (?);",
+            [(i,) for i in ids],
+        )
+        await self.database.commit()
+        after = await self.count()
+        return after - before
+
     async def __delete(self, id_: str) -> None:
         if id_:
             await self.database.execute("DELETE FROM explore_id WHERE ID=?", (id_,))

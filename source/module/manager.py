@@ -48,6 +48,7 @@ class Manager:
         "https://": None,
     }
     SEPARATE = "_"
+    NAME_PATTERN = compile(r"%([^%]+)%")
     WEB_ID = r"(?:^|; )webId=[^;]+"
     WEB_SESSION = r"(?:^|; )web_session=[^;]+"
 
@@ -69,7 +70,7 @@ class Manager:
         image_format: str,
         image_download: bool,
         video_download: bool,
-        video_cover_download: bool,
+        cover_download: bool,
         live_download: bool,
         video_preference: str,
         download_record: bool,
@@ -80,6 +81,8 @@ class Manager:
         note_format: str,
         cleaner: "Cleaner",
         print_object,
+        album_download_mode: str = "images",
+        image_quality: int = 0,
     ):
         self.print = print_object
         self.root = root
@@ -96,6 +99,7 @@ class Manager:
         self.name_format = self.__check_name_format(name_format)
         self.record_data = self.check_bool(record_data, False)
         self.image_format = self.__check_image_format(image_format)
+        self.image_quality = self.check_image_quality(image_quality)
         self.folder_mode = self.check_bool(folder_mode, False)
         self.download_record = self.check_bool(download_record, True)
         self.timeout = self.__check_integer(timeout, 10, 1)
@@ -121,11 +125,12 @@ class Manager:
         )
         self.image_download = self.check_bool(image_download, True)
         self.video_download = self.check_bool(video_download, True)
-        self.video_cover_download = self.check_bool(video_cover_download, False)
+        self.album_download_mode = self.check_album_download_mode(album_download_mode)
+        self.cover_download = self.check_bool(cover_download, False)
         self.video_preference = self.check_video_preference(video_preference)
         self.live_download = self.check_bool(live_download, True)
-        self.author_archive = self.check_bool(author_archive, False)
-        self.write_mtime = self.check_bool(write_mtime, False)
+        self.author_archive = self.check_bool(author_archive, True)
+        self.write_mtime = self.check_bool(write_mtime, True)
         self.script_server = self.check_bool(script_server, False)
         self.note_format = self.__check_note_format(note_format)
         self.create_folder()
@@ -159,7 +164,13 @@ class Manager:
             "avif",
         }:
             return i
-        return "jpeg"
+        return "png"
+
+    @staticmethod
+    def check_image_quality(value: int) -> int:
+        if type(value) is int and 0 <= value <= 100:
+            return value
+        return 0
 
     @staticmethod
     def is_exists(path: Path) -> bool:
@@ -202,6 +213,10 @@ class Manager:
         return value if isinstance(value, bool) else default
 
     @staticmethod
+    def check_album_download_mode(value: str) -> str:
+        return value if value in ("images", "video") else "images"
+
+    @staticmethod
     def __check_integer(value: int, default: int, minimum: int) -> int:
         """将配置中的整数参数限制在下载器可接受的范围内。"""
 
@@ -227,11 +242,19 @@ class Manager:
         remove_empty_directories(self.folder)
 
     def __check_name_format(self, format_: str) -> str:
-        keys = format_.split()
-        return next(
-            ("发布时间 作者昵称 作品标题" for key in keys if key not in self.NAME_KEYS),
-            format_,
-        )
+        # 空模板直接回退默认值。
+        if not format_.strip():
+            return "%作者昵称% [%发布时间%] %作品ID%"
+        # 校验模板中的 %字段% 占位符，非法占位符则回退默认模板。
+        for field in self.NAME_PATTERN.findall(format_):
+            if field not in self.NAME_KEYS:
+                return "%作者昵称% [%发布时间%] %作品ID%"
+        # 兼容旧版空格分隔字段格式，自动迁移为 %字段% 模板。
+        if not self.NAME_PATTERN.search(format_):
+            keys = format_.split()
+            if keys and all(key in self.NAME_KEYS for key in keys):
+                return "_".join(f"%{key}%" for key in keys)
+        return format_
 
     @staticmethod
     def check_video_preference(preference: str) -> str:

@@ -408,6 +408,8 @@
     const selectAllRecords = document.getElementById("selectAllRecords");
     const invertRecordSelection = document.getElementById("invertRecordSelection");
     const deleteSelectedRecords = document.getElementById("deleteSelectedRecords");
+    const exportHistoryRecords = document.getElementById("exportHistoryRecords");
+    const importHistoryRecords = document.getElementById("importHistoryRecords");
     const selectedRecordCount = document.getElementById("selectedRecordCount");
     const historyPrev = document.getElementById("historyPrev");
     const historyNext = document.getElementById("historyNext");
@@ -422,6 +424,7 @@
     let historyRequestId = 0;
     let historySearchTimer = null;
     let lastHistoryRevision = null;
+    let historyTransferBusy = false;
 
     function recordRows() {
         return [...historyBody.querySelectorAll(".history-record")];
@@ -468,6 +471,8 @@
         invertRecordSelection.disabled = !historyEnabled || rows.length === 0;
         selectedRecordCount.textContent = formatTranslated("history.selected", [selectedRows.length]);
         deleteSelectedRecords.disabled = !historyEnabled || selectedRows.length === 0;
+        exportHistoryRecords.disabled = !historyEnabled || historyTransferBusy;
+        importHistoryRecords.disabled = !historyEnabled || historyTransferBusy;
         updateRecordSummary();
     }
 
@@ -560,6 +565,48 @@
         void requestHistoryPage(historyPage + 1);
     });
 
+    function setHistoryTransferBusy(busy) {
+        historyTransferBusy = busy;
+        updateRecordSelection();
+    }
+
+    exportHistoryRecords.addEventListener("click", () => {
+        if (!historyEnabled || historyTransferBusy) return;
+        setHistoryTransferBusy(true);
+        void (async () => {
+            try {
+                const result = await nativeApi.export_history_records();
+                if (!result || result.cancelled) return;
+                if (!result.ok) throw new Error(result.error || translateText("toast.operation_failed"));
+                showToast(formatTranslated("history.exported", [result.count]), "success");
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                showToast(message || translateText("toast.operation_failed"), "warning");
+            } finally {
+                setHistoryTransferBusy(false);
+            }
+        })();
+    });
+
+    importHistoryRecords.addEventListener("click", () => {
+        if (!historyEnabled || historyTransferBusy) return;
+        setHistoryTransferBusy(true);
+        void (async () => {
+            try {
+                const result = await nativeApi.import_history_records();
+                if (!result || result.cancelled) return;
+                if (!result.ok) throw new Error(result.error || translateText("toast.operation_failed"));
+                showToast(formatTranslated("history.imported", [result.added, result.skipped]), "success");
+                await requestHistoryPage(1);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                showToast(message || translateText("toast.operation_failed"), "warning");
+            } finally {
+                setHistoryTransferBusy(false);
+            }
+        })();
+    });
+
     function toggleHistoryRow(row) {
         if (!historyEnabled || !row) return;
         const checkbox = row.querySelector(".record-select");
@@ -607,7 +654,7 @@
 
     const logConsole = document.getElementById("logConsole");
 
-    // 设置导航仅滚动设置面板，避免改变整个窗口的滚动位置。
+    // 左侧导航独立不滚，右侧设置面板滚动并联动导航高亮。
     const settingsPanel = document.getElementById("settingsPanel");
     const settingsNavButtons = [...document.querySelectorAll(".settings-nav button")];
     const settingsGroups = settingsNavButtons
@@ -671,142 +718,187 @@
     settingsPanel?.addEventListener("scroll", updateSettingsNavigation, {passive: true});
     window.addEventListener("resize", updateSettingsNavigation);
 
-    // 文件命名字段可在“启用”和“未启用”两栏之间拖拽，启用栏顺序即配置保存顺序。
+    // 文件名称格式使用可编辑模板：预设字段以 %字段% 占位符存储，编辑器中渲染为可辨识的 chip，
+    // 用户可自由输入分隔符和固定文字；输入内容实时同步预览并自动保存。
     let NAME_FORMAT_FIELDS = [];
-    const enabledNameFields = document.getElementById("enabledNameFields");
-    const disabledNameFields = document.getElementById("disabledNameFields");
-    let draggedNameField = null;
-    let nameFieldWasDragged = false;
-    let pointerNameDrag = null;
+    const nameFormatEditor = document.getElementById("nameFormatEditor");
+    const nameFormatFields = document.getElementById("nameFormatFields");
+    const nameFormatPreview = document.getElementById("nameFormatPreview");
 
-    function updateNameFormatCounts() {
-        document.getElementById("enabledNameFieldCount").textContent = String(enabledNameFields.children.length);
-        document.getElementById("disabledNameFieldCount").textContent = String(disabledNameFields.children.length);
+    // 预览示例值：为每个字段提供一组贴近真实数据的展示值。
+    const NAME_PREVIEW_VALUES = {
+        "收藏数量": "128",
+        "评论数量": "32",
+        "分享数量": "15",
+        "点赞数量": "1024",
+        "作品标签": "美食",
+        "作品ID": "5078219042",
+        "作品标题": "城市美食探店",
+        "作品描述": "今天分享一家宝藏小店",
+        "作品类型": "图文",
+        "发布时间": "2024-08-18 14\u02D030\u02D000",
+        "最后更新时间": "2024-08-18 15\u02D000\u02D000",
+        "作者昵称": "旅行日记",
+        "作者ID": "5f0a1b2c3d4e",
+    };
+
+    function escapeRegExp(value) {
+        return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     }
 
-    function placeNameFormatToken(zone, target, clientX, clientY) {
-        if (!target || target === draggedNameField) {
-            zone.append(draggedNameField);
+    // 将编辑器节点序列化为 %字段% 模板字符串：文本节点取原文，chip 还原为 %字段%。
+    function nameFormatValue() {
+        let result = "";
+        nameFormatEditor.childNodes.forEach((node) => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                result += node.textContent;
+            } else if (node.nodeType === Node.ELEMENT_NODE) {
+                result += node.dataset.nameField
+                    ? `%${node.dataset.nameField}%`
+                    : node.textContent;
+            }
+        });
+        return result;
+    }
+
+    function renderNameFormatPreview() {
+        // 将模板中的 %字段% 占位符替换为示例值，展示真实文件名效果。
+        let preview = nameFormatValue();
+        NAME_FORMAT_FIELDS.forEach((field) => {
+            preview = preview.replace(
+                new RegExp(`%${escapeRegExp(field)}%`, "g"),
+                NAME_PREVIEW_VALUES[field] ?? "",
+            );
+        });
+        nameFormatPreview.textContent = preview || "-";
+    }
+
+    function createNameFormatChip(field) {
+        // 字段选择面板中的可点击项，点击后插入到编辑器光标处。
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "name-format-field-chip";
+        chip.dataset.nameField = field;
+        chip.textContent = translateText(field);
+        chip.title = translateText("settings.insert_field");
+        return chip;
+    }
+
+    function renderNameFormatFields() {
+        nameFormatFields.replaceChildren(
+            ...NAME_FORMAT_FIELDS.map((field) => createNameFormatChip(field)),
+        );
+    }
+
+    // 编辑器内部的 chip 节点：contenteditable=false 的原子元素。
+    function buildNameFormatChipNode(field) {
+        const chipNode = document.createElement("span");
+        chipNode.className = "name-format-token";
+        chipNode.contentEditable = "false";
+        chipNode.dataset.nameField = field;
+        chipNode.textContent = translateText(field);
+        return chipNode;
+    }
+
+    function insertNameFormatField(field) {
+        // 将字段插入到编辑器当前光标位置，并触发预览与自动保存。
+        nameFormatEditor.focus();
+        const selection = window.getSelection();
+        let range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        if (!range || !nameFormatEditor.contains(range.commonAncestorContainer)) {
+            range = document.createRange();
+            range.selectNodeContents(nameFormatEditor);
+            range.collapse(false);
+        }
+        range.deleteContents();
+        const chipNode = buildNameFormatChipNode(field);
+        range.insertNode(chipNode);
+        range.setStartAfter(chipNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        renderNameFormatPreview();
+        scheduleSettingsSave();
+    }
+
+    // 将 %字段% 模板还原为编辑器内容（chip + 裸文本节点，字面文本与 chip 共用 line-height，baseline 对齐）。
+    function applyNameFormat(value) {
+        const template = String(value || "");
+        nameFormatEditor.replaceChildren();
+        const pattern = /%([^%]+)%/g;
+        let cursor = 0;
+        let match;
+        while ((match = pattern.exec(template)) !== null) {
+            const literal = template.slice(cursor, match.index);
+            if (literal) nameFormatEditor.appendChild(document.createTextNode(literal));
+            const field = match[1];
+            if (NAME_FORMAT_FIELDS.includes(field)) {
+                nameFormatEditor.appendChild(buildNameFormatChipNode(field));
+            } else {
+                nameFormatEditor.appendChild(document.createTextNode(match[0]));
+            }
+            cursor = pattern.lastIndex;
+        }
+        const tail = template.slice(cursor);
+        if (tail) nameFormatEditor.appendChild(document.createTextNode(tail));
+        renderNameFormatPreview();
+    }
+
+    nameFormatFields.addEventListener("click", (event) => {
+        const chip = event.target.closest(".name-format-field-chip");
+        if (!chip) return;
+        insertNameFormatField(chip.dataset.nameField);
+    });
+
+    nameFormatEditor.addEventListener("input", () => {
+        renderNameFormatPreview();
+        scheduleSettingsSave();
+    });
+
+    // 判断光标（折叠）或选区（展开）是否命中 chip，命中则原子删除整块，防止浏览器拆解 chip。
+    nameFormatEditor.addEventListener("beforeinput", (event) => {
+        const delTypes = ["deleteContentBackward", "deleteContentForward", "deleteByCut", "deleteByDrag"];
+        if (!delTypes.includes(event.inputType)) return;
+        const selection = window.getSelection();
+        if (!selection?.rangeCount) return;
+        const range = selection.getRangeAt(0);
+        if (!nameFormatEditor.contains(range.commonAncestorContainer)) return;
+
+        const chips = [...nameFormatEditor.querySelectorAll(".name-format-token")];
+
+        // 展开选区：删除任何与选区相交的 chip。
+        if (!range.collapsed) {
+            const hit = chips.filter((chip) => range.intersectsNode(chip));
+            if (hit.length === 0) return;
+            event.preventDefault();
+            hit.forEach((chip) => chip.remove());
+            renderNameFormatPreview();
+            scheduleSettingsSave();
             return;
         }
-        const bounds = target.getBoundingClientRect();
-        const before = clientY < bounds.top + (bounds.height / 2)
-            || (clientY <= bounds.bottom && clientX < bounds.left + (bounds.width / 2));
-        zone.insertBefore(draggedNameField, before ? target : target.nextSibling);
-    }
 
-    function createNameFormatToken(field, enabled) {
-        // 同时支持桌面 drag/drop 和触摸设备 pointer 拖拽；点击字段项可切换启用状态。
-        const token = document.createElement("button");
-        token.className = "name-format-token";
-        token.type = "button";
-        token.draggable = true;
-        token.dataset.nameField = field;
-        token.title = translateText(enabled ? "name.drag_disable" : "name.drag_enable");
-        token.textContent = translateText(field);
-        token.addEventListener("click", () => {
-            if (nameFieldWasDragged) return;
-            const target = token.parentElement === enabledNameFields ? disabledNameFields : enabledNameFields;
-            target.append(token);
-            token.title = translateText(target === enabledNameFields ? "name.drag_disable" : "name.drag_enable");
-            updateNameFormatCounts();
-        });
-        token.addEventListener("dragstart", (event) => {
-            draggedNameField = token;
-            nameFieldWasDragged = true;
-            event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData("text/plain", field);
-            window.setTimeout(() => token.classList.add("dragging"));
-        });
-        token.addEventListener("dragend", () => {
-            token.classList.remove("dragging");
-            document.querySelectorAll(".name-format-zone").forEach((zone) => zone.classList.remove("drag-over"));
-            token.title = translateText(
-                token.parentElement === enabledNameFields ? "name.drag_disable" : "name.drag_enable");
-            draggedNameField = null;
-            updateNameFormatCounts();
-            window.setTimeout(() => {
-                nameFieldWasDragged = false;
-            });
-        });
-        token.addEventListener("pointerdown", (event) => {
-            if (event.pointerType === "mouse") return;
-            pointerNameDrag = {
-                token,
-                pointerId: event.pointerId,
-                startX: event.clientX,
-                startY: event.clientY,
-                active: false,
-            };
-            token.setPointerCapture(event.pointerId);
-        });
-        token.addEventListener("pointermove", (event) => {
-            if (!pointerNameDrag || pointerNameDrag.pointerId !== event.pointerId) return;
-            const distance = Math.hypot(
-                event.clientX - pointerNameDrag.startX,
-                event.clientY - pointerNameDrag.startY,
-            );
-            if (!pointerNameDrag.active && distance < 8) return;
-            event.preventDefault();
-            pointerNameDrag.active = true;
-            nameFieldWasDragged = true;
-            draggedNameField = token;
-            token.classList.add("dragging");
-            const target = document.elementFromPoint(event.clientX, event.clientY);
-            const zone = target?.closest(".name-format-zone");
-            if (!zone) return;
-            document.querySelectorAll(".name-format-zone")
-                    .forEach((item) => item.classList.toggle("drag-over", item === zone));
-            placeNameFormatToken(zone, target.closest(".name-format-token"), event.clientX, event.clientY);
-        });
-        const finishPointerDrag = (event) => {
-            if (!pointerNameDrag || pointerNameDrag.pointerId !== event.pointerId) return;
-            const wasActive = pointerNameDrag.active;
-            token.classList.remove("dragging");
-            document.querySelectorAll(".name-format-zone").forEach((zone) => zone.classList.remove("drag-over"));
-            if (token.hasPointerCapture(event.pointerId)) token.releasePointerCapture(event.pointerId);
-            pointerNameDrag = null;
-            draggedNameField = null;
-            updateNameFormatCounts();
-            if (wasActive) window.setTimeout(() => {
-                nameFieldWasDragged = false;
-            });
-        };
-        token.addEventListener("pointerup", finishPointerDrag);
-        token.addEventListener("pointercancel", finishPointerDrag);
-        return token;
-    }
-
-    function applyNameFormat(value) {
-        // 将配置中的空格分隔字段还原为两栏控件，并去除重复项及未知字段。
-        const fields = String(value).split(/\s+/).filter((field, index, items) => (
-            NAME_FORMAT_FIELDS.includes(field) && items.indexOf(field) === index
-        ));
-        const enabled = new Set(fields);
-        enabledNameFields.replaceChildren(...fields.map((field) => createNameFormatToken(field, true)));
-        disabledNameFields.replaceChildren(...NAME_FORMAT_FIELDS
-            .filter((field) => !enabled.has(field))
-            .map((field) => createNameFormatToken(field, false)));
-        updateNameFormatCounts();
-    }
-
-    document.querySelectorAll(".name-format-zone").forEach((zone) => {
-        zone.addEventListener("dragover", (event) => {
-            if (!draggedNameField) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "move";
-            zone.classList.add("drag-over");
-            const target = event.target.closest(".name-format-token");
-            placeNameFormatToken(zone, target, event.clientX, event.clientY);
-        });
-        zone.addEventListener("dragleave", (event) => {
-            if (!zone.contains(event.relatedTarget)) zone.classList.remove("drag-over");
-        });
-        zone.addEventListener("drop", (event) => {
-            event.preventDefault();
-            zone.classList.remove("drag-over");
-            updateNameFormatCounts();
-        });
+        // 折叠光标：沿 DOM 向上找紧邻的 chip（处理光标落在文本节点或 span 内的情况）。
+        const backward = event.inputType === "deleteContentBackward";
+        const node = backward ? range.startContainer : range.endContainer;
+        const offset = backward ? range.startOffset : range.endOffset;
+        if (node.nodeType === Node.TEXT_NODE) {
+            if (backward ? offset > 0 : offset < node.textContent.length) return;
+        }
+        let cursor = node;
+        while (cursor && cursor !== nameFormatEditor) {
+            const sibling = backward ? cursor.previousSibling : cursor.nextSibling;
+            if (sibling) {
+                if (sibling.nodeType === Node.ELEMENT_NODE && sibling.classList.contains("name-format-token")) {
+                    event.preventDefault();
+                    sibling.remove();
+                    renderNameFormatPreview();
+                    scheduleSettingsSave();
+                    return;
+                }
+                if (sibling.nodeType === Node.TEXT_NODE && sibling.textContent.length > 0) return;
+            }
+            cursor = cursor.parentNode;
+        }
     });
 
     function initializeTranslatedUi() {
@@ -1080,6 +1172,168 @@
         });
     }
 
+    // =====================================================================
+    // 设置页自动兜底（以后新增设置项 / 合并上游设置改动，先看这里）
+    //
+    // 1. 手写清单不动：applyNativeSettings / collectNativeSettings 里的 27 项
+    //    仍按原逻辑维护；下面 MANUAL_SETTING_CONTROL_IDS 里的控件会被兜底逻辑跳过，
+    //    两边不会重复或互相干扰。
+    // 2. 兜底范围：settingsPanel 内「不属于手写清单」的普通表单控件
+    //    （input / select / textarea）：保存时自动收集、加载时自动回填、
+    //    输入/选择变化时自动触发防抖保存（事件委托，不用逐个绑监听）。
+    // 3. 键名确定顺序（显式覆盖优先）：
+    //    ① 控件带 data-setting="键名" 时直接用该键名（覆盖 id 推断）；
+    //    ② 否则用 id 推导：必须 settings 开头 + 驼峰字段名，
+    //       如 settingsImageCompression → image_compression。
+    // 4. 取值规则：checkbox → true/false；number / range → 数字（空值按 0）；
+    //    其余 → 原始字符串（不额外 trim）。
+    // 5. 兜底不了的特殊控件仍需手写：按钮组（settingsAlbumDownloadMode）、
+    //    自定义编辑器（nameFormatEditor）、radio / hidden 等非常规控件；
+    //    若普通控件 id 不符合约定，给它加 data-setting 即可，不用改这里。
+    // 6. 后端保存只接收 Settings.default 中已定义的键，认不出的键会被忽略，
+    //    所以多扫描到的控件不会污染已有配置。
+    // =====================================================================
+
+    // 手写清单已覆盖的控件 id（27 项）。手写逻辑新增/改名控件时要同步这里。
+    const MANUAL_SETTING_CONTROL_IDS = new Set([
+        "settingsWorkPath",
+        "settingsFolderName",
+        "nameFormatEditor",
+        "settingsImageDownload",
+        "settingsVideoDownload",
+        "settingsAlbumDownloadMode",
+        "settingsLiveDownload",
+        "settingsCoverDownload",
+        "settingsImageFormat",
+        "settingsImageQuality",
+        "settingsVideoPreference",
+        "settingsNoteFormat",
+        "settingsFolderMode",
+        "settingsAuthorArchive",
+        "settingsDownloadRecord",
+        "settingsRecordData",
+        "settingsWriteMtime",
+        "settingsCookie",
+        "settingsImpersonate",
+        "settingsProxy",
+        "settingsTimeout",
+        "settingsMaxRetry",
+        "settingsAvgDelay",
+        "settingsChunkSize",
+        "settingsLanguage",
+        "settingsScriptServer",
+        "settingsProxyDownload",
+    ]);
+
+    // 这些 input 类型不是普通可收集设置，自动兜底直接跳过。
+    const FALLBACK_SKIPPED_INPUT_TYPES = new Set([
+        "radio",
+        "file",
+        "hidden",
+        "submit",
+        "button",
+        "reset",
+        "image",
+        "password",
+    ]);
+
+    /**
+     * 计算一个控件交给兜底逻辑时使用的配置键名；返回空字符串表示不参与兜底。
+     * 优先使用 data-setting 显式覆盖；其次要求控件不是手写清单里的 id，
+     * 再按 settingsXxx → xxx 的命名约定推导。
+     */
+    function fallbackSettingKey(control) {
+        if (!(control instanceof Element)) return "";
+        if (control.tagName === "INPUT" && FALLBACK_SKIPPED_INPUT_TYPES.has(control.type)) return "";
+        const explicit = typeof control.dataset?.setting === "string" ? control.dataset.setting.trim() : "";
+        if (explicit) return explicit;
+        if (MANUAL_SETTING_CONTROL_IDS.has(control.id)) return "";
+        if (!control.id.startsWith("settings") || control.id.length <= "settings".length) return "";
+        const key = control.id
+            .slice("settings".length)
+            .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+            .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+            .toLowerCase();
+        return /^[a-z][a-z0-9_]*$/.test(key) ? key : "";
+    }
+
+    /** 遍历兜底控件（普通 input / select / textarea），每次实时查询以兼容后插入的控件。 */
+    function fallbackSettingControls() {
+        if (!settingsPanel) return [];
+        return Array.from(settingsPanel.querySelectorAll("input, select, textarea"))
+            .filter((control) => Boolean(fallbackSettingKey(control)));
+    }
+
+    /** 按控件类型取兜底值：勾选框 → 布尔；数字/滑块 → 数字；其余 → 原字符串。 */
+    function readFallbackSettingValue(control) {
+        if (control.tagName === "INPUT") {
+            if (control.type === "checkbox") return control.checked;
+            if (control.type === "number" || control.type === "range") {
+                return Number(control.value);
+            }
+        }
+        return control.value;
+    }
+
+    /** 加载配置时回填兜底控件：仅当后端配置里确实有这个键才写入。 */
+    function applyFallbackSettings(settings) {
+        if (!settings) return;
+        fallbackSettingControls().forEach((control) => {
+            const key = fallbackSettingKey(control);
+            if (!Object.prototype.hasOwnProperty.call(settings, key)) return;
+            const value = settings[key];
+            if (control.tagName === "INPUT" && control.type === "checkbox") {
+                control.checked = Boolean(value);
+            } else {
+                control.value = value == null ? "" : String(value);
+            }
+        });
+    }
+
+    /** 保存时把兜底控件拼进手写配置；手写清单已有的键不覆盖。 */
+    function addFallbackSettings(values) {
+        fallbackSettingControls().forEach((control) => {
+            const key = fallbackSettingKey(control);
+            // 对应键已在手写清单里时以手写结果为准（例如带 data-setting 的覆盖控件除外）。
+            if (Object.prototype.hasOwnProperty.call(values, key)) return;
+            values[key] = readFallbackSettingValue(control);
+        });
+        return values;
+    }
+
+    let fallbackAutoSaveBound = false;
+
+    /**
+     * 兜底控件的保存触发：在设置面板上做一次事件委托，
+     * 面板里任意新增的普通控件（或带 data-setting 的控件）一编辑就能自动保存，
+     * 不需要逐个写 addEventListener。
+     */
+    function bindFallbackSettingsAutoSave() {
+        if (fallbackAutoSaveBound || !settingsPanel) return;
+        fallbackAutoSaveBound = true;
+        const handleEdit = (event) => {
+            if (!settingsLoaded) return;
+            if (fallbackSettingKey(event.target)) scheduleSettingsSave();
+        };
+        settingsPanel.addEventListener("input", handleEdit);
+        settingsPanel.addEventListener("change", handleEdit);
+    }
+
+    function setAlbumDownloadMode(mode) {
+        document.querySelectorAll("#settingsAlbumDownloadMode [data-mode]").forEach((button) => {
+            const selected = button.dataset.mode === mode;
+            button.classList.toggle("active", selected);
+            button.setAttribute("aria-pressed", String(selected));
+        });
+    }
+
+    document.getElementById("settingsAlbumDownloadMode").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-mode]");
+        if (!button) return;
+        setAlbumDownloadMode(button.dataset.mode);
+        if (settingsLoaded) scheduleSettingsSave();
+    });
+
     function applyNativeSettings(settings) {
         // 首次接收后端配置时填充表单；用户编辑后不再被轮询覆盖。
         if (settingsLoaded) return;
@@ -1088,9 +1342,11 @@
         applyNameFormat(settings.name_format);
         document.getElementById("settingsImageDownload").checked = Boolean(settings.image_download);
         document.getElementById("settingsVideoDownload").checked = Boolean(settings.video_download);
+        setAlbumDownloadMode(settings.album_download_mode);
         document.getElementById("settingsLiveDownload").checked = Boolean(settings.live_download);
-        document.getElementById("settingsVideoCoverDownload").checked = Boolean(settings.video_cover_download);
+        document.getElementById("settingsCoverDownload").checked = Boolean(settings.cover_download);
         document.getElementById("settingsImageFormat").value = settings.image_format.toLowerCase();
+        document.getElementById("settingsImageQuality").value = String(settings.image_quality ?? 0);
         document.getElementById("settingsVideoPreference").value = settings.video_preference;
         document.getElementById("settingsNoteFormat").value = settings.note_format;
         document.getElementById("settingsFolderMode").checked = Boolean(settings.folder_mode);
@@ -1108,7 +1364,10 @@
         document.getElementById("settingsLanguage").value = settings.language;
         document.getElementById("settingsScriptServer").checked = Boolean(settings.script_server);
         document.getElementById("settingsProxyDownload").checked = Boolean(settings.proxy_download);
+        // 手写清单之外的新增设置项：按 data-setting 或控件 id 约定自动回填。
+        applyFallbackSettings(settings);
         settingsLoaded = true;
+        bindSettingsAutoSave();
     }
 
     async function refreshUiTranslations() {
@@ -1118,10 +1377,9 @@
         NAME_FORMAT_FIELDS = payload.name_fields;
         document.documentElement.lang = payload.language === "en_US" ? "en" : "zh-CN";
         applyStaticTranslations();
-        const nameFormat = [...enabledNameFields.children]
-            .map((token) => token.dataset.nameField)
-            .join(" ");
+        const nameFormat = nameFormatValue();
         applyNameFormat(nameFormat);
+        renderNameFormatFields();
         const activeView = document.querySelector(".view.active")?.dataset.page;
         if (viewNames.has(activeView)) {
             updateViewHeader(activeView);
@@ -1130,20 +1388,22 @@
     }
 
     function collectNativeSettings() {
-        // 提交当前语言的字段显示名称；后端负责将英文名称还原为中文配置值。
-        const nameFormat = [...enabledNameFields.children]
-            .map((token) => token.textContent.trim());
+        // 名称格式以 %字段% 模板字符串提交，后端还原英文显示名并校验占位符。
         const chunkSize = Math.max(
             1, Number.parseInt(document.getElementById("settingsChunkSize").value, 10) || 2097152);
-        return {
+        const values = {
             work_path: document.getElementById("settingsWorkPath").value.trim(),
             folder_name: document.getElementById("settingsFolderName").value.trim() || "Download",
-            name_format: nameFormat,
+            name_format: nameFormatValue(),
             image_download: document.getElementById("settingsImageDownload").checked,
             video_download: document.getElementById("settingsVideoDownload").checked,
+            album_download_mode: document.querySelector(
+                "#settingsAlbumDownloadMode button[aria-pressed='true']"
+            ).dataset.mode,
             live_download: document.getElementById("settingsLiveDownload").checked,
-            video_cover_download: document.getElementById("settingsVideoCoverDownload").checked,
+            cover_download: document.getElementById("settingsCoverDownload").checked,
             image_format: document.getElementById("settingsImageFormat").value,
+            image_quality: Number(document.getElementById("settingsImageQuality").value),
             video_preference: document.getElementById("settingsVideoPreference").value,
             note_format: document.getElementById("settingsNoteFormat").value,
             folder_mode: document.getElementById("settingsFolderMode").checked,
@@ -1162,6 +1422,57 @@
             script_server: document.getElementById("settingsScriptServer").checked,
             proxy_download: document.getElementById("settingsProxyDownload").checked,
         };
+        // 手写清单之外的新增设置项：按 data-setting 或控件 id 约定自动兜底收集。
+        return addFallbackSettings(values);
+    }
+
+    // 设置项修改后自动保存：防抖后静默提交，避免与状态轮询争抢表单内容。
+    let settingsSaveTimer = null;
+    let settingsSaveBusy = false;
+
+    async function saveSettingsQuietly() {
+        if (settingsSaveBusy) return;
+        settingsSaveBusy = true;
+        try {
+            const result = await nativeApi.save_settings(collectNativeSettings());
+            if (!result.ok) throw new Error(result.error);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            showToast(message, "warning");
+        } finally {
+            settingsSaveBusy = false;
+        }
+    }
+
+    function scheduleSettingsSave() {
+        window.clearTimeout(settingsSaveTimer);
+        settingsSaveTimer = window.setTimeout(() => void saveSettingsQuietly(), 600);
+    }
+
+    function bindSettingsAutoSave() {
+        // 设置面板内所有可编辑控件变更后触发自动保存；命名格式编辑器已单独绑定。
+        const controls = settingsPanel.querySelectorAll("input, select, textarea");
+        controls.forEach((control) => {
+            const eventType = control.tagName === "SELECT" || control.type === "checkbox"
+                ? "change" : "input";
+            control.addEventListener(eventType, () => {
+                if (!settingsLoaded) return;
+                scheduleSettingsSave();
+            });
+        });
+        // 语言变更需要重建翻译后的命名格式控件，保存后重新拉取语言包。
+        const language = document.getElementById("settingsLanguage");
+        language.addEventListener("change", () => {
+            if (!settingsLoaded) return;
+            void runNativeAction(async () => {
+                const result = await nativeApi.save_settings(collectNativeSettings());
+                if (!result.ok) throw new Error(result.error);
+                settingsLoaded = false;
+                await refreshUiTranslations();
+            });
+        });
+        // 兜底控件（以后上游新增的普通设置项）统一由面板事件委托触发保存。
+        bindFallbackSettingsAutoSave();
     }
 
     function renderNativeMonitor(monitor) {
@@ -1344,24 +1655,6 @@
             void runNativeAction(async () => {
                 const opened = await nativeApi.open_download_folder();
                 if (!opened) throw new Error(translateText("toast.folder_unavailable"));
-            });
-        } else if (id === "saveSettings") {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            void runNativeAction(async () => {
-                const result = await nativeApi.save_settings(collectNativeSettings());
-                if (!result.ok) throw new Error(result.error);
-                settingsLoaded = false;
-                await refreshUiTranslations();
-                showToast(translateText("settings.saved"));
-            }, {loading: true});
-        } else if (id === "discardSettings") {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            void runNativeAction(async () => {
-                settingsLoaded = false;
-                applyNativeSettings(await nativeApi.get_settings());
-                showToast(translateText("settings.discarded"));
             });
         } else if (id === "pageCheckUpdate") {
             event.preventDefault();
